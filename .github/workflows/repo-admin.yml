@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       task:
-        description: audit (read-only report on every repo; repo input is ignored) | create-repo | pages | domain | site (= all three) | settings | reset-domain (remove and re-add the domain to retry a stuck HTTPS certificate) | disable-pages (unpublish the Pages site) | archive (make the repo read-only and archived) | remove-domain (detach the custom domain; the site serves from owner.github.io/repo) | make-public (change a private repo to public) | make-private (change a public repo to private) | actions-check (read the repo's Actions token permissions; report in jamalxcode/repo-audit) | actions-allow-write (let workflow tokens write; fixes "Resource not accessible by integration" when a workflow publishes a release) | release (publish a release from a finished run's build files, given run_id and version) | deploy-key (add an SSH public key that can reach only this repo, read-only unless key_writable) | remove-deploy-key (delete the repo's deploy keys with the title given in key) | delete-repo (permanently delete the repo; confirm must repeat its name) | default-branch (make the branch given in branch the default; it must already exist) | access-lock (only the owner can change the repo — remove collaborators and invitations, writable deploy keys; read-only workflow tokens; outside pull requests need approval to run; main can't be force-pushed or deleted; report in jamalxcode/repo-audit)
+        description: audit (read-only report on every repo; repo input is ignored) | create-repo | pages | domain | site (= all three) | settings | reset-domain (remove and re-add the domain to retry a stuck HTTPS certificate) | disable-pages (unpublish the Pages site) | archive (make the repo read-only and archived) | remove-domain (detach the custom domain; the site serves from owner.github.io/repo) | make-public (change a private repo to public) | make-private (change a public repo to private) | actions-check (read the repo's Actions token permissions; report in jamalxcode/repo-audit) | actions-allow-write (let workflow tokens write; fixes "Resource not accessible by integration" when a workflow publishes a release) | release (publish a release from a finished run's build files, given run_id and version) | deploy-key (add an SSH public key that can reach only this repo, read-only unless key_writable) | remove-deploy-key (delete the repo's deploy keys with the title given in key) | delete-repo (permanently delete the repo; confirm must repeat its name) | delete-tags (permanently delete the releases and tags listed in tags; the code stays; confirm must repeat the repo name) | default-branch (make the branch given in branch the default; it must already exist) | access-lock (only the owner can change the repo — remove collaborators and invitations, writable deploy keys; read-only workflow tokens; outside pull requests need approval to run; main can't be force-pushed or deleted; report in jamalxcode/repo-audit)
         required: true
         default: site
       repo:
@@ -42,7 +42,10 @@ on:
         required: false
         default: 'false'
       confirm:
-        description: Type the repo name again to delete it (delete-repo)
+        description: Type the repo name again (delete-repo, delete-tags)
+        required: false
+      tags:
+        description: Tags to delete with their releases, separated by spaces (delete-tags)
         required: false
       branch:
         description: Branch to make the default, e.g. main (default-branch)
@@ -74,6 +77,7 @@ jobs:
       KEY_WRITABLE: ${{ inputs.key_writable }}
       CONFIRM: ${{ inputs.confirm }}
       BRANCH: ${{ inputs.branch }}
+      TAGS: ${{ inputs.tags }}
     steps:
       - name: Check inputs and token
         run: |
@@ -82,8 +86,9 @@ jobs:
           [[ -z "$DOMAIN" || "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "::error::bad domain: $DOMAIN"; exit 1; }
           [[ -z "$RUN_ID" || "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::bad run_id: $RUN_ID"; exit 1; }
           [[ -z "$BRANCH" || "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::bad branch: $BRANCH"; exit 1; }
+          [[ -z "$TAGS" || "$TAGS" =~ ^[A-Za-z0-9._\ -]+$ ]] || { echo "::error::bad tags: $TAGS"; exit 1; }
           [[ -z "$VERSION" || "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]] || { echo "::error::bad version: $VERSION"; exit 1; }
-          case "$TASK" in audit|create-repo|pages|domain|site|settings|reset-domain|remove-domain|disable-pages|archive|make-public|make-private|actions-check|actions-allow-write|release|deploy-key|remove-deploy-key|access-lock|delete-repo|default-branch) ;; *) echo "::error::unknown task: $TASK"; exit 1;; esac
+          case "$TASK" in audit|create-repo|pages|domain|site|settings|reset-domain|remove-domain|disable-pages|archive|make-public|make-private|actions-check|actions-allow-write|release|deploy-key|remove-deploy-key|access-lock|delete-repo|delete-tags|default-branch) ;; *) echo "::error::unknown task: $TASK"; exit 1;; esac
           gh api user --jq '"token belongs to " + .login'
 
       - name: Audit all repositories (read-only)
@@ -269,6 +274,17 @@ jobs:
           [ "$REPO" != "jamalxcode" ] || { echo "::error::refusing to delete the admin repo"; exit 1; }
           gh api "repos/$OWNER/$REPO" --jq '"deleting \(.full_name) (private=\(.private), pushed \(.pushed_at))"'
           gh api -X DELETE "repos/$OWNER/$REPO" --silent && echo "deleted $OWNER/$REPO"
+
+      - name: Delete releases and their tags (delete-tags)
+        if: inputs.task == 'delete-tags'
+        run: |
+          [ "$CONFIRM" = "$REPO" ] || { echo "::error::confirm must repeat the repo name ($REPO)"; exit 1; }
+          [ -n "$TAGS" ] || { echo "::error::no tags given"; exit 1; }
+          for t in $TAGS; do
+            id=$(gh api "repos/$OWNER/$REPO/releases/tags/$t" --jq .id 2>/dev/null) || id=
+            [[ "$id" =~ ^[0-9]+$ ]] && gh api -X DELETE "repos/$OWNER/$REPO/releases/$id" --silent && echo "deleted release $t"
+            gh api -X DELETE "repos/$OWNER/$REPO/git/refs/tags/$t" --silent && echo "deleted tag $t"
+          done
 
       - name: Actions token permissions (actions-check, actions-allow-write)
         if: inputs.task == 'actions-check' || inputs.task == 'actions-allow-write'
